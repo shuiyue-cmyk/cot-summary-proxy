@@ -89,6 +89,7 @@ struct App {
     status: V,
     checked: bool,
     engine: Option<String>,
+    engine_size: &'static str,
     traces: Vec<V>,
     trace: usize,
     traces_ok: bool,
@@ -107,7 +108,24 @@ struct App {
 impl App {
     fn new(tx: Sender<Job>) -> Self {
         let mut form = defaults();
-        form["sync_models"] = json!("deepseek-v4.1-flash, glm-5.4, kimi-k3.2-flash, minimax-m4");
+        // The engine can be started before the proxy. Never load profile keys into the form.
+        let state = std::path::PathBuf::from(setting("STATE_FILE", "proxy_state.json"));
+        if let Ok(saved) = read_json(&state) {
+            for k in [
+                "summarizer_model",
+                "summarizer_base_url",
+                "summary_style",
+                "summarizer_mode",
+                "chunk_soft_chars",
+                "final_flush_timeout_sec",
+            ] {
+                if !saved[k].is_null() {
+                    form[k] = saved[k].clone();
+                }
+            }
+        }
+        let engine_size = client::model_size(text(&form, "summarizer_model"));
+        form["sync_models"] = json!("");
         Self {
             tx,
             tab: 0,
@@ -116,6 +134,7 @@ impl App {
             status: V::Null,
             checked: false,
             engine: None,
+            engine_size,
             traces: vec![],
             trace: 0,
             traces_ok: false,
@@ -161,6 +180,9 @@ impl App {
                     self.note("点击标签或按数字 1–4 切换页面。")
                 }
                 self.status = status;
+                if self.online() {
+                    self.engine_size = client::model_size(text(self.cfg(), "summarizer_model"));
+                }
                 self.engine = engine;
                 self.checked = true;
                 if !self.dirty && self.editor.is_none() && self.form != self.status["config"] {
@@ -219,6 +241,7 @@ impl App {
                     )),
                     _ => {
                         self.status["config"] = data;
+                        self.engine_size = client::model_size(text(self.cfg(), "summarizer_model"));
                         if matches!(action, "mode" | "style") {
                             let k = if action == "mode" {
                                 "summarizer_mode"
@@ -368,7 +391,7 @@ impl App {
                         if proxy {
                             Service::Proxy
                         } else {
-                            Service::Local
+                            Service::Local(self.engine_size)
                         },
                         !running,
                     ))?
@@ -391,29 +414,17 @@ impl App {
                     self.api(id, Method::POST, "config", json!({(k):val}))?
                 }
                 "test" => self.api(id, Method::POST, "test", json!({}))?,
-                "1B" | "2B" | "hy4" => {
-                    let remote = id == "hy4";
-                    self.form["summarizer_model"] = json!(if remote {
-                        "hy4-flash".into()
-                    } else {
-                        format!("minicpm5-{}-cot-summary", id.to_lowercase())
-                    });
-                    self.form["summarizer_base_url"] = json!(if remote {
-                        format!("{OPENAI}/v1")
-                    } else {
-                        format!("{}/v1", local())
-                    });
+                "1B" | "2B" => {
+                    self.form["summarizer_model"] =
+                        json!(format!("minicpm5-{}-cot-summary", id.to_lowercase()));
+                    self.form["summarizer_base_url"] = json!(format!("{}/v1", local()));
                     self.form["chunk_soft_chars"] = json!(360);
-                    self.form["final_flush_timeout_sec"] = json!(match id {
-                        "1B" => 0.8,
-                        "2B" => 1.,
-                        _ => 4.,
-                    });
-                    if !remote {
-                        self.form["summary_style"] = json!("zh_hybrid")
-                    }
+                    self.form["final_flush_timeout_sec"] =
+                        json!(if id == "2B" { 1.0 } else { 0.8 });
+                    self.form["summary_style"] = json!("zh_hybrid");
+                    self.form["summarizer_mode"] = json!("llm");
                     self.dirty = true;
-                    self.note(if !remote && !client::model_path(id).is_file() {
+                    self.note(if !client::model_path(id).is_file() {
                         "已填入预设，未检测到对应的本地模型文件。"
                     } else {
                         "已填入预设，保存后生效。"
@@ -429,13 +440,13 @@ impl App {
                 }
                 "fetch" => self.api(id, Method::GET, "models", V::Null)?,
                 "sync" => {
-                    let mut ids: Vec<_> = text(&self.form, "sync_models")
+                    let ids: Vec<_> = text(&self.form, "sync_models")
                         .split([',', '，'])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .collect();
                     if ids.is_empty() {
-                        ids.push(text(&self.form, "thinking_model"))
+                        bail!("请先填写需要同步的模型名。")
                     }
                     self.api(id, Method::POST, "sync-opencode", json!({"models":ids}))?
                 }
@@ -699,11 +710,12 @@ fn main() -> Result<()> {
         let (which, start) = match command.as_str() {
             "--start-proxy" => (Service::Proxy, true),
             "--stop-proxy" => (Service::Proxy, false),
-            "--start-1b" => (Service::Local, true),
-            "--stop-local" => (Service::Local, false),
+            "--start-1b" => (Service::Local("1B"), true),
+            "--start-2b" => (Service::Local("2B"), true),
+            "--stop-local" => (Service::Local(""), false),
             _ => bail!("请直接运行控制台或指定服务操作。"),
         };
-        let reply = client::service(which, start, "1B")?;
+        let reply = client::service(which, start)?;
         println!("{}", reply.as_str().unwrap_or_default());
         return Ok(());
     }

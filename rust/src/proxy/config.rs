@@ -204,9 +204,7 @@ pub fn sync(body: &Json) -> Result<Json> {
             ids.push(id)
         }
     }
-    if ids.is_empty() {
-        ids.push(DEFAULT_MODEL)
-    }
+    ensure!(!ids.is_empty(), "请先填写需要同步的模型名。");
     let variants: Vec<_> = EFFORTS[1..]
         .iter()
         .map(|id| json!({"id":id,"settings":{"reasoningEffort":id}}))

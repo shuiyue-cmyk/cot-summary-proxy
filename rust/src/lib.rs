@@ -8,7 +8,6 @@ use std::{
 pub const OPENAI: &str = "https://opencode.ai/inference/go/openai";
 pub const ANTHROPIC: &str = "https://opencode.ai/inference/go/anthropic";
 pub const SESSION: &str = "ses_cot_proxy_local";
-pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash";
 pub const EFFORTS: [&str; 7] = ["auto", "off", "low", "medium", "high", "xhigh", "max"];
 pub const STYLES: [&str; 4] = ["zh_hybrid", "zh_wozai", "zh_outline", "en_im"];
 pub const MODES: [&str; 3] = ["llm", "passthrough", "mock"];
@@ -139,7 +138,7 @@ pub fn save_json(path: &Path, data: &Json) -> Result<()> {
     Ok(())
 }
 pub fn defaults() -> Json {
-    json!({"thinking_model":DEFAULT_MODEL,"thinking_model_override":false,"reasoning_effort_override":"auto",
+    json!({"thinking_model":"","thinking_model_override":false,"reasoning_effort_override":"auto",
         "summary_style":setting("SUMMARY_STYLE","zh_hybrid"),"summarizer_mode":setting("SUMMARIZER_MODE","llm"),
         "summarizer_model":setting("SUMMARIZER_MODEL","minicpm5-1b-cot-summary"),
         "summarizer_base_url":setting("SUMMARIZER_BASE_URL","http://127.0.0.1:8081/v1"),

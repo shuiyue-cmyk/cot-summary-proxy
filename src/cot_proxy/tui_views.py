@@ -98,7 +98,6 @@ def models(local_url: str) -> ComposeResult:
             with Horizontal(classes="actions presets"):
                 yield Button("本地 1B", id="btn-preset-local-1b")
                 yield Button("本地 2B", id="btn-preset-local-2b")
-                yield Button("hy4-flash", id="btn-preset-hy4")
             yield Static("选择预设后，保存才会生效。", classes="hint")
             yield _field("代理模式", _select(MODES, "sel-mode"))
             yield _field("播报风格", _select(STYLES, "sel-style"))
@@ -108,13 +107,13 @@ def models(local_url: str) -> ComposeResult:
             yield _field("收尾秒数", Input("0.8", id="inp-flush-timeout"))
         with Vertical(classes="panel"):
             yield Label("上游思考模型", classes="heading")
-            yield _field("模型名称", Input("deepseek-v4.1-flash", id="inp-thinking-model"))
+            yield _field("模型名称", Input(placeholder="跟随客户端", id="inp-thinking-model"))
             yield _field("模型选择", Checkbox("强制使用此模型", id="chk-model-override"))
             yield _field("思考强度", _select(EFFORTS, "sel-effort-override"))
             yield Static("关闭后由客户端选择模型。", classes="hint")
             yield Label("OpenCode 模型同步", classes="heading subheading")
             yield _field("模型列表", Input(
-                "deepseek-v4.1-flash, glm-5.4, kimi-k3.2-flash, minimax-m4", id="inp-sync-models"
+                placeholder="仅在需要同步时填写", id="inp-sync-models"
             ))
             yield Static("英文逗号分隔，含思考强度选项。", id="lbl-fetched-models", classes="hint", markup=False)
             with Horizontal(classes="actions"):

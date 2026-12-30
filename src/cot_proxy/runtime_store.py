@@ -111,7 +111,7 @@ class RuntimeStore:
         self.active_profile_name: str = "default"
 
         # Active thinking model preferences (also syncable to opencode.jsonc)
-        self.thinking_model: str = "deepseek-v4.1-flash"
+        self.thinking_model: str = ""
         self.thinking_model_override: bool = False
         self.reasoning_effort_override: str = "auto"
 
@@ -334,7 +334,7 @@ def sync_opencode_provider(
         if mid and mid not in unique_models:
             unique_models.append(mid)
     if not unique_models:
-        unique_models = ["deepseek-v4.1-flash"]
+        raise ValueError("请先填写需要同步的模型名。")
 
     for mid in unique_models:
         model_entries[mid] = {

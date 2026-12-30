@@ -90,9 +90,9 @@ async def test_preset_save_and_error_feedback(console):
     assert model.value == "minicpm5-1b-cot-summary"
     await pilot.click("#btn-reset-models")
     assert model.value == "demo"
-    await pilot.click("#btn-preset-hy4")
+    await pilot.click("#btn-preset-local-2b")
     await pilot.click("#btn-save-models")
-    assert state["config"]["summarizer_model"] == "hy4-flash"
+    assert state["config"]["summarizer_model"] == "minicpm5-2b-cot-summary"
     await pilot.press("1")
     await pilot.click("#btn-toggle-mode")
     assert app.query_one("#sel-mode", Select).value == "passthrough"

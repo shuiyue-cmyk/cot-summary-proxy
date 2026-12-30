@@ -79,7 +79,7 @@ class CoTProxyTUI(App[None]):
         Binding("r", "refresh_now", "刷新状态"),
         Binding("t", "test_summarizer", "测试摘要"),
         Binding("s", "start_proxy", "启动代理"),
-        Binding("l", "start_local_1b", "启动1B引擎"),
+        Binding("l", "start_local", "启动本地引擎"),
         Binding("1", "tab('tab-status')", "状态"),
         Binding("2", "tab('tab-models')", "模型"),
         Binding("3", "tab('tab-keys')", "密钥"),
@@ -89,6 +89,7 @@ class CoTProxyTUI(App[None]):
     def __init__(self, proxy_url: str | None = None) -> None:
         super().__init__()
         self._settings = load_settings()
+        self._engine_model = self._settings.summarizer_model
         self._local_port = self._settings.local_summarizer_port
         self._local_url = f"http://127.0.0.1:{self._local_port}"
         self.proxy_url = (
@@ -176,8 +177,10 @@ class CoTProxyTUI(App[None]):
     async def action_start_proxy(self) -> None:
         await self._start_proxy_process()
 
-    async def action_start_local_1b(self) -> None:
-        await self._start_local_engine(Path(self._settings.local_model_1b_path), "minicpm5-1b-cot-summary")
+    async def action_start_local(self) -> None:
+        use_2b = "2b" in self._engine_model.lower()
+        model = self._settings.local_model_2b_path if use_2b else self._settings.local_model_1b_path
+        await self._start_local_engine(Path(model), "minicpm5-2b-cot-summary" if use_2b else "minicpm5-1b-cot-summary")
 
     def _set_feedback(self, text: str, tone: str = "") -> None:
         box = self.query_one("#feedback-box", Static)
@@ -241,6 +244,9 @@ class CoTProxyTUI(App[None]):
         cfg = data.get("config") or {}
         engine = self._local_engine_info
         online = bool(data)
+        self._engine_model = cfg.get("summarizer_model") or self._engine_model
+        size = "2B" if "2b" in self._engine_model.lower() else "1B"
+        self.query_one("#btn-start-1b", Button).label = f"启动 {size} 引擎"
         self.query_one("#tab-status").set_class(not online, "offline")
         self.query_one("#profile-hint", Static).update(
             "点击或按回车编辑选中的配置。" if online else "启动代理后可读取和保存密钥。"
@@ -267,7 +273,7 @@ class CoTProxyTUI(App[None]):
             f"已运行  {_fmt_uptime(data.get('uptime_sec'))}" if online else "启动后可连接客户端"
         )
         self.query_one("#engine-note", Static).update(
-            engine["model"] if engine else "使用远程摘要时无需启动"
+            engine["model"] if engine else "启动后可测试本地摘要"
         )
         for name, key, unit in (
             ("requests", "total_requests", ""), ("streams", "active_streams", ""),
@@ -354,7 +360,7 @@ class CoTProxyTUI(App[None]):
         self.query_one("#comparison").display = bool(records)
 
     def _sync_forms_from_config(self, cfg: dict[str, Any]) -> None:
-        self.query_one("#inp-thinking-model", Input).value = str(cfg.get("thinking_model") or "deepseek-v4.1-flash")
+        self.query_one("#inp-thinking-model", Input).value = str(cfg.get("thinking_model") or "")
         self.query_one("#chk-model-override", Checkbox).value = bool(cfg.get("thinking_model_override"))
         effort = str(cfg.get("reasoning_effort_override") or "auto")
         if effort in views.EFFORTS:
@@ -365,9 +371,9 @@ class CoTProxyTUI(App[None]):
         mode = str(cfg.get("summarizer_mode") or "llm")
         if mode in views.MODES:
             self.query_one("#sel-mode", Select).value = mode
-        self.query_one("#inp-sum-model", Input).value = str(cfg.get("summarizer_model") or "hy4-flash")
+        self.query_one("#inp-sum-model", Input).value = str(cfg.get("summarizer_model") or self._settings.summarizer_model)
         self.query_one("#inp-sum-url", Input).value = str(
-            cfg.get("summarizer_base_url") or "https://opencode.ai/inference/go/openai/v1"
+            cfg.get("summarizer_base_url") or f"{self._local_url}/v1"
         )
         self.query_one("#inp-soft-chars", Input).value = str(cfg.get("chunk_soft_chars") or 480)
         self.query_one("#inp-flush-timeout", Input).value = str(cfg.get("final_flush_timeout_sec") or 2.0)
@@ -474,7 +480,7 @@ class CoTProxyTUI(App[None]):
         elif bid == "btn-stop-proxy":
             await self._stop_proxy_process()
         elif bid in ("btn-start-1b", "shortcut-local"):
-            await self._start_local_engine(Path(self._settings.local_model_1b_path), "minicpm5-1b-cot-summary")
+            await self.action_start_local()
         elif bid == "btn-stop-local":
             await self._stop_local_engine()
         elif bid == "btn-toggle-mode":
@@ -489,18 +495,15 @@ class CoTProxyTUI(App[None]):
             await self._sync_opencode()
         elif bid == "btn-save-models":
             await self._save_model_settings()
-        elif bid in ("btn-preset-local-1b", "btn-preset-local-2b", "btn-preset-hy4"):
+        elif bid in ("btn-preset-local-1b", "btn-preset-local-2b"):
             size = bid.split("-")[-1]
-            local = size != "hy4"
-            model = f"minicpm5-{size}-cot-summary" if local else "hy4-flash"
+            model = f"minicpm5-{size}-cot-summary"
             self.query_one("#inp-sum-model", Input).value = model
-            self.query_one("#inp-sum-url", Input).value = (
-                f"{self._local_url}/v1" if local else "https://opencode.ai/inference/go/openai/v1"
-            )
+            self.query_one("#inp-sum-url", Input).value = f"{self._local_url}/v1"
             self.query_one("#inp-soft-chars", Input).value = "360"
-            self.query_one("#inp-flush-timeout", Input).value = {"1b": "0.8", "2b": "1.0", "hy4": "4.0"}[size]
-            if local:
-                self.query_one("#sel-style", Select).value = "zh_hybrid"
+            self.query_one("#inp-flush-timeout", Input).value = {"1b": "0.8", "2b": "1.0"}[size]
+            self.query_one("#sel-style", Select).value = "zh_hybrid"
+            self.query_one("#sel-mode", Select).value = "llm"
             if size == "2b" and not Path(self._settings.local_model_2b_path).exists():
                 self._set_feedback("已填入 2B 预设，未检测到本地 2B 模型文件，请确认后再保存。")
             else:
@@ -585,7 +588,7 @@ class CoTProxyTUI(App[None]):
             self._set_feedback(f"未找到 llama-server（请在 .env 配置 LLAMA_SERVER_BIN）: {self._settings.llama_server_bin}", "failure")
             return
         if not model_path.exists():
-            self._set_feedback(f"未找到本地模型文件（请在 .env 配置 LOCAL_MODEL_1B_PATH）: {model_path}", "failure")
+            self._set_feedback(f"未找到本地模型文件: {model_path}", "failure")
             return
         if self._local_engine_info is not None:
             self._set_feedback(f"本地引擎已在 {self._local_url} 运行 ({self._local_engine_info['model']})。")
@@ -741,7 +744,8 @@ class CoTProxyTUI(App[None]):
         raw = self.query_one("#inp-sync-models", Input).value
         models = [m.strip() for m in raw.split(",") if m.strip()]
         if not models:
-            models = [self.query_one("#inp-thinking-model", Input).value.strip() or "deepseek-v4.1-flash"]
+            self._set_feedback("请先填写需要同步的模型名。", "failure")
+            return
         try:
             r = await self._client.post(f"{self.proxy_url}/_proxy/sync-opencode", json={"models": models})
             r.raise_for_status()

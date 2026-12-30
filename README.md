@@ -74,7 +74,7 @@ LOCAL_MODEL_1B_PATH=/path/to/MiniCPM5-1B-cot-summary-UDQ8.gguf
 Click the tabs or press **1–4** to open the overview, model settings, key profiles, or request traces. The overview shows connection instructions while the proxy is offline, then switches to live metrics and recent traces. On a narrow terminal the panels stack vertically.
 
 - Press **`s`** (or click **启动代理**) to start the local proxy on `http://127.0.0.1:18765`.
-- Press **`l`** to start `llama-server` on `http://127.0.0.1:8081`. The dashboard checks the active model name for 2B, otherwise it starts 1B. Changing a preset does not restart a running engine.
+- Press **`l`** to start `llama-server` on `http://127.0.0.1:8081`. The dashboard uses the saved 1B or 2B selection even before the proxy starts. For MiniCPM5-2B, set the local file path in LOCAL_MODEL_2B_PATH and select 本地 2B under 模型与播报. On Windows, start_summarizer_2b.cmd also starts that engine directly. Remote model selection and OpenCode synchronization are opt-in. Changing a preset does not restart a running engine.
 - Press **`t`** (or click **测试摘要器**) to check the current summarizer and its response time.
 - In **模型与播报**, selecting a preset fills the form. Click **保存并立即应用** to apply it or **恢复当前配置** to discard edits. The mode and style buttons on the overview apply immediately.
 - In **请求轨迹**, click a row or press Enter to compare the summary and original text. Times are local. The overview chart shows first-summary latency from oldest to newest for up to 25 recent traces with timing data.

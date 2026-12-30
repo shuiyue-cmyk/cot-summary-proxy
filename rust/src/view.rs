@@ -211,11 +211,7 @@ impl Page<'_> {
         let pad = if small { 1 } else { 2 };
         let cfg = a.cfg();
         let uptime = duration(a.status["uptime_sec"].as_f64().unwrap_or_default());
-        let size = if text(cfg, "summarizer_model").contains("2b") {
-            "2B"
-        } else {
-            "1B"
-        };
+        let size = a.engine_size;
         for i in 0..2 {
             let proxy = i == 0;
             let x = if proxy { 0 } else { right };
@@ -274,7 +270,7 @@ impl Page<'_> {
             } else {
                 a.engine
                     .clone()
-                    .unwrap_or_else(|| "使用远程摘要时无需启动".into())
+                    .unwrap_or_else(|| "启动后可测试本地摘要".into())
             };
             self.label(x + pad, y + h - 2, w - 2 * pad, note, QUIET);
         }
@@ -497,7 +493,7 @@ impl Page<'_> {
             },
         );
         let mut x = pad;
-        for (label, id) in [("本地 1B", "1B"), ("本地 2B", "2B"), ("hy4-flash", "hy4")] {
+        for (label, id) in [("本地 1B", "1B"), ("本地 2B", "2B")] {
             x += self.btn(x, if self.small { 2 } else { 3 }, label, Btn(id), INK);
         }
         self.label(

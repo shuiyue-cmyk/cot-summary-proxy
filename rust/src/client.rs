@@ -14,7 +14,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub enum Service {
     Proxy,
-    Local,
+    Local(&'static str),
 }
 pub enum Job {
     Refresh,
@@ -57,7 +57,14 @@ pub fn model_path(size: &str) -> PathBuf {
     )
     .into()
 }
-pub fn service(which: Service, start: bool, model: &str) -> Result<V> {
+pub fn model_size(model: &str) -> &'static str {
+    if model.to_ascii_lowercase().contains("2b") {
+        "2B"
+    } else {
+        "1B"
+    }
+}
+pub fn service(which: Service, start: bool) -> Result<V> {
     let proxy = matches!(which, Service::Proxy);
     let port = if proxy {
         number("PROXY_PORT", 18765)
@@ -95,22 +102,13 @@ if (-not $found) { exit 2 }"#]).output()?;
             return Ok(json!("已停止服务"));
         }
     }
-    let mut cmd = if proxy {
-        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
-            "cot-proxy.exe"
-        } else {
-            "cot-proxy"
-        });
-        ensure!(exe.is_file(), "未找到同目录下的 Rust 代理");
-        Command::new(exe)
-    } else {
-        let size = if model.to_ascii_lowercase().contains("2b") {
-            "2B"
-        } else {
-            "1B"
-        };
+    let mut cmd = if let Service::Local(size) = which {
         let path = model_path(size);
         ensure!(path.is_file(), "找不到本地模型 {}", path.display());
+        ensure!(
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).is_err(),
+            "端口 {port} 已占用，请先停止正在运行的引擎。"
+        );
         let mut cmd = Command::new(&bin);
         cmd.arg("-m").arg(path).args([
             "--host",
@@ -130,6 +128,14 @@ if (-not $found) { exit 2 }"#]).output()?;
             &format!("minicpm5-{}-cot-summary", size.to_lowercase()),
         ]);
         cmd
+    } else {
+        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "cot-proxy.exe"
+        } else {
+            "cot-proxy"
+        });
+        ensure!(exe.is_file(), "未找到同目录下的 Rust 代理");
+        Command::new(exe)
     };
     hidden(&mut cmd);
     let log = if proxy {
@@ -185,7 +191,6 @@ pub fn start() -> Result<(Sender<Job>, Receiver<Reply>)> {
     let (send, rx) = mpsc::channel();
     let (reply, results) = mpsc::channel();
     thread::spawn(move || {
-        let mut model = String::new();
         loop {
             match rx.recv_timeout(Duration::from_secs(2)) {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -194,7 +199,7 @@ pub fn start() -> Result<(Sender<Job>, Receiver<Reply>)> {
                     let _ = reply.send(Reply::Done(action, r));
                 }
                 Ok(Job::Service(kind, run)) => {
-                    let _ = reply.send(Reply::Done("service", service(kind, run, &model)));
+                    let _ = reply.send(Reply::Done("service", service(kind, run)));
                 }
                 _ => {}
             }
@@ -211,9 +216,6 @@ pub fn start() -> Result<(Sender<Job>, Receiver<Reply>)> {
             let status = get(format!("{}/_proxy/status", base()))
                 .filter(|s| s["config"].is_object())
                 .unwrap_or_default();
-            if !status.is_null() {
-                model = text(&status["config"], "summarizer_model").to_owned()
-            }
             let engine = c
                 .get(format!("{}/health", local()))
                 .timeout(Duration::from_secs(1))
