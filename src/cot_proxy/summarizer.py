@@ -232,6 +232,7 @@ def normalize_hybrid_output(
     steps_since_header: int = 99,
     min_steps_between_headers: int = 2,
     display_mode: Literal["zh_hybrid", "zh_wozai", "zh_outline"] = "zh_hybrid",
+    header_separator: str = "\n",
 ) -> tuple[str | None, str | None, str | None]:
     """Parse raw hybrid output into `(emitted_text, header_or_none, wozai_sentence_or_none)`."""
     if not raw:
@@ -279,7 +280,7 @@ def normalize_hybrid_output(
 
     # Default zh_hybrid display
     if header and sentence:
-        return f"**{header}**\n{sentence}", header, sentence
+        return f"**{header}**{header_separator}{sentence}", header, sentence
     if sentence:
         return sentence, None, sentence
     if header:
@@ -501,9 +502,12 @@ class IncrementalSummarizer:
                 steps_since_header=state.steps_since_header,
                 min_steps_between_headers=self.settings.min_steps_between_headers,
                 display_mode=style,
+                header_separator="\n\n",
             )
             if not emitted and not allow_skip and raw_text:
-                emitted, hdr, sent = normalize_hybrid_output(raw_text, (), display_mode=style)
+                emitted, hdr, sent = normalize_hybrid_output(
+                    raw_text, (), display_mode=style, header_separator="\n\n"
+                )
             if emitted:
                 state.record(sent or emitted, header=hdr)
                 yield emitted

@@ -91,6 +91,12 @@ class CoTSummaryPipeline:
                 pass
         finally:
             self._worker_task = None
+            # Emit trailing paragraph break so clients that merge consecutive tool-call thinking
+            # blocks (e.g. OpenCode) never glue the next turn's bold header onto the previous line.
+            if self.emitted_parts and not "".join(self.emitted_parts[-2:]).endswith("\n\n"):
+                trail = "\n\n"
+                self.emitted_parts.append(trail)
+                await self._emit_delta(trail)
 
     async def abort(self) -> None:
         self._eof = True

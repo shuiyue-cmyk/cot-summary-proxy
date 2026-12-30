@@ -645,7 +645,7 @@ async def test_minicpm5_hybrid_projection_into_wozai_and_outline(tmp_path: Path)
     from cot_proxy.summarizer import SummaryState
 
     for style, expected in (
-        ("zh_hybrid", "**排查连接池超限**\n我在检查 db.py 里的最大连接数配置。"),
+        ("zh_hybrid", "**排查连接池超限**\n\n我在检查 db.py 里的最大连接数配置。"),
         ("zh_wozai", "我在检查 db.py 里的最大连接数配置。"),
         ("zh_outline", "**排查连接池超限**"),
     ):
