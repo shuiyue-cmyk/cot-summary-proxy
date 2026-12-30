@@ -1,0 +1,33 @@
+# Secrets, runtime state, local databases & logs
+.env
+proxy_state.json
+shadow_cache.db
+shadow_cache.db-shm
+shadow_cache.db-wal
+traces/
+*.log
+
+# Private training datasets, raw trajectories, checkpoints & model binaries
+data/
+models/
+gdrive_distill_pack/
+gemini_workspace/
+tools/
+*.gguf
+*.safetensors
+*.imatrix
+*.state
+*.bak
+*.tar.gz
+
+# Python environments & caches
+.venv/
+.train_venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.DS_Store
+Thumbs.db
