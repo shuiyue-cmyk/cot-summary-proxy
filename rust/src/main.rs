@@ -420,7 +420,7 @@ impl App {
                     self.form["summarizer_base_url"] = json!(format!("{}/v1", local()));
                     self.form["chunk_soft_chars"] = json!(360);
                     self.form["final_flush_timeout_sec"] =
-                        json!(if id == "2B" { 1.0 } else { 0.8 });
+                        json!(if id == "2B" { 2.0 } else { 0.8 });
                     self.form["summary_style"] = json!("zh_hybrid");
                     self.form["summarizer_mode"] = json!("llm");
                     self.dirty = true;

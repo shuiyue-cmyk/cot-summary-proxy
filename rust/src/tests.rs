@@ -98,6 +98,7 @@ fn editing_and_confirmation() {
     a.run_action(Action::Tab(1));
     a.run_action(Action::Button("2B"));
     assert_eq!(a.form["summarizer_model"], "minicpm5-2b-cot-summary");
+    assert_eq!(a.form["final_flush_timeout_sec"], 2.0);
     assert_ne!(a.cfg()["summarizer_model"], "minicpm5-2b-cot-summary");
     a.run_action(Action::Field("summarizer_model"));
     a.edit(Event::Paste("名字".into()));

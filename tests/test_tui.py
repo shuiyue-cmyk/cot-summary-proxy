@@ -93,6 +93,7 @@ async def test_preset_save_and_error_feedback(console):
     await pilot.click("#btn-preset-local-2b")
     await pilot.click("#btn-save-models")
     assert state["config"]["summarizer_model"] == "minicpm5-2b-cot-summary"
+    assert state["config"]["final_flush_timeout_sec"] == 2.0
     await pilot.press("1")
     await pilot.click("#btn-toggle-mode")
     assert app.query_one("#sel-mode", Select).value == "passthrough"

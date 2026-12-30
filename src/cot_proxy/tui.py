@@ -501,7 +501,7 @@ class CoTProxyTUI(App[None]):
             self.query_one("#inp-sum-model", Input).value = model
             self.query_one("#inp-sum-url", Input).value = f"{self._local_url}/v1"
             self.query_one("#inp-soft-chars", Input).value = "360"
-            self.query_one("#inp-flush-timeout", Input).value = {"1b": "0.8", "2b": "1.0"}[size]
+            self.query_one("#inp-flush-timeout", Input).value = {"1b": "0.8", "2b": "2.0"}[size]
             self.query_one("#sel-style", Select).value = "zh_hybrid"
             self.query_one("#sel-mode", Select).value = "llm"
             if size == "2b" and not Path(self._settings.local_model_2b_path).exists():
