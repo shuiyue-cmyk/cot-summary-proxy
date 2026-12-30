@@ -1,0 +1,168 @@
+$base: #0c111a;
+$slate: #151e2c;
+$raised: #243349;
+$ink: #e3eaf4;
+$quiet: #9aadc4;
+$mint: #62e4c3;
+$sky: #91bbff;
+$rose: #ff999e;
+
+Screen {
+    background: $base;
+    color: $ink;
+    scrollbar-size: 1 1;
+    scrollbar-background: $slate;
+    scrollbar-color: #40536d;
+    scrollbar-color-hover: $mint;
+}
+#mast {
+    height: 3;
+    align-vertical: middle;
+    padding: 0 2;
+}
+#brand { width: 1fr; color: $mint; text-style: bold; }
+#status-banner { width: auto; color: $quiet; }
+#clock { width: 11; color: $quiet; text-align: right; }
+TabbedContent, ContentSwitcher, TabPane { height: 1fr; }
+Tabs { padding: 0 2; }
+Tabs Tab { padding: 0 3; color: $quiet; }
+Tabs Tab:hover { color: $ink; background: $slate; }
+Tabs Tab.-active, Tabs:focus Tab.-active { color: $mint; text-style: bold; background: $base; }
+Tabs:focus Tab.-active { background: #193339; }
+Tabs Underline > .underline--bar, Tabs:focus Underline > .underline--bar {
+    color: $mint;
+    background: $raised;
+}
+.page { padding: 1 2 0 2; }
+.split, .panel, .line, .field, .info, .actions, .save-row { height: auto; }
+.panel {
+    width: 1fr;
+    padding: 1 2;
+    margin-bottom: 1;
+    background: $slate;
+}
+.first { margin-right: 2; }
+.grow { width: 1fr; }
+.heading { color: $ink; text-style: bold; }
+.muted, .hint, .term, .field-label, #status-detail { color: $quiet; }
+.hint, .field, .info, .actions, .address, #activity { margin-top: 1; }
+.warning { color: $rose; margin-bottom: 1; }
+#recent-error, #btn-stop-proxy, #btn-stop-local { display: none; }
+#metrics { height: auto; margin-bottom: 1; padding: 0 1; }
+.metric { width: 1fr; height: auto; padding-left: 1; }
+.number { text-style: bold; color: $ink; }
+#metric-latency { color: $mint; }
+#metric-ratio { color: $sky; }
+.term { width: 11; }
+#current-profile, #current-model { color: $ink; }
+#activity { height: auto; }
+Collapsible { background: $base; padding: 0 0 1 0; border: none; }
+CollapsibleTitle { color: $quiet; }
+CollapsibleTitle:hover, CollapsibleTitle:focus { color: $mint; background: $slate; }
+
+Button.-style-default {
+    min-width: 0;
+    height: 1;
+    border: none !important;
+    padding: 0 1;
+    background: $raised;
+    color: $ink;
+    text-style: none;
+}
+Button.primary { background: $mint; color: $base; text-style: bold; }
+Button.stop { color: $rose; background: #34252f; }
+Button.link { color: $sky; background: transparent; padding: 0; }
+Button.-style-default:hover, Button.-style-default:focus, Button.-style-default.-active {
+    background: $sky;
+    color: $base;
+    text-style: bold;
+}
+Button.stop:hover, Button.stop:focus { background: $rose; color: $base; }
+Button.-style-default:disabled { background: $raised; color: $quiet; }
+.actions Button, .save-row Button { margin-right: 1; }
+.save-row { margin: 0 0 1 2; }
+.field-label { width: 12; }
+Input, Select, Checkbox { width: 1fr; }
+Input, Checkbox, Select > SelectCurrent {
+    color: $ink;
+    background: $raised;
+    border: none !important;
+    padding: 0 1;
+    height: 1;
+}
+Select > SelectCurrent.-has-value Static#label { color: $ink; }
+Input:focus, Checkbox:focus, Select:focus > SelectCurrent {
+    background: #234551;
+    border-left: tall $mint !important;
+    padding-left: 0;
+}
+Checkbox > .toggle--button { color: $base; background: $base; }
+Checkbox.-on > .toggle--button { color: $mint; background: $base; }
+SelectOverlay { background: $slate; border: tall $raised; }
+SelectOverlay > .option-list--option-highlighted { background: $mint; color: $base; }
+
+DataTable { margin-top: 1; height: auto; max-height: 12; background: $slate; color: $ink; }
+DataTable > .datatable--header { background: $raised; color: $quiet; text-style: bold; }
+DataTable > .datatable--even-row { background: #192435; }
+DataTable > .datatable--odd-row { background: $slate; }
+DataTable > .datatable--cursor, DataTable:focus > .datatable--cursor {
+    background: #21504f;
+    color: $ink;
+    text-style: bold;
+}
+DataTable > .datatable--hover { background: #293e57; }
+#trace-summary-title { color: $mint; }
+#trace-raw-title { color: $sky; }
+.preview { height: auto; max-height: 18; margin-top: 1; }
+#feedback { height: auto; max-height: 4; background: #152533; padding: 0 2; }
+#feedback-box { color: $sky; }
+#feedback-box.failure { color: $rose; }
+#feedback-box.success { color: $mint; }
+#shortcuts { padding: 0 1; height: 1; background: $slate; }
+#shortcuts Button { color: $quiet; background: transparent; padding: 0 1; }
+#shortcuts Button:hover, #shortcuts Button:focus { background: $raised; color: $mint; }
+#shortcuts Static { text-align: right; padding-right: 1; }
+
+.narrow .split { layout: vertical; }
+.narrow .panel { width: 100%; }
+.narrow #clock, .narrow #shortcut-note, .narrow .optional { display: none; }
+.small #mast { height: 2; }
+.small .page { padding: 0 1; }
+.small .panel { padding: 1; }
+.small .first { margin-right: 1; }
+.narrow .first { margin-right: 0; }
+.small .term { width: 9; }
+.small Tabs Tab { padding: 0 1; }
+.small Tabs { padding: 0 1; }
+.small .actions Button, .small .save-row Button { padding: 0; }
+.small .save-row { margin-left: 1; }
+.small .info { margin-top: 0; }
+.small .line { margin-bottom: 1; }
+.small .services .line { margin-bottom: 0; }
+.small .address { margin-top: 0; }
+.tiny #metrics { layout: grid; grid-size: 2 2; grid-rows: auto auto; }
+.tiny .actions, .tiny .save-row { layout: vertical; }
+.tiny .actions Button, .tiny .save-row Button { margin: 0 0 1 0; }
+.tiny .field { layout: vertical; }
+.tiny #shortcut-test { display: none; }
+.tiny .line { layout: vertical; }
+.tiny .line .grow { width: 100%; }
+
+#shortcuts .hidden, #welcome, .offline #metrics, .offline #live, .offline Collapsible { display: none; }
+.offline #welcome { display: block; }
+#live .panel { min-height: 13; }
+.small #live .panel { min-height: 10; }
+.subheading { margin-top: 1; }
+.small #activity { margin-top: 0; }
+.small #traces-table { max-height: 6; }
+.small .field-label { width: 11; }
+.tiny .field-label { width: 100%; }
+#confirm-delete { display: none; height: auto; margin-top: 1; color: $rose; }
+#welcome .panel { min-height: 9; }
+.small #welcome .panel { min-height: 8; }
+.small #tab-models .hint { margin-top: 0; }
+.small #tab-models .presets { margin-top: 0; }
+.small #tab-models .panel { margin-bottom: 0; padding-bottom: 0; }
+.small #tab-models .save-row { margin-top: 1; }
+.small #tab-models .field-label { width: 10; }
+.tiny Tabs Tab { padding: 0; }

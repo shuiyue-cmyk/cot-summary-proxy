@@ -31,3 +31,8 @@ dist/
 build/
 .DS_Store
 Thumbs.db
+
+# Rust programs
+/rust/target/
+/cot-proxy-tui.exe
+/cot-proxy.exe

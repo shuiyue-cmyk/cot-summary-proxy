@@ -1,31 +1,24 @@
 from __future__ import annotations
 
+import asyncio
+import math
 import shutil
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+from rich.cells import set_cell_size
+from rich.text import Text
+from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import (
-    Button,
-    Checkbox,
-    DataTable,
-    Footer,
-    Header,
-    Input,
-    Label,
-    Select,
-    Static,
-    TabbedContent,
-    TabPane,
-)
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static, TabbedContent, TabPane, Tabs
 
+from cot_proxy import tui_views as views
 from cot_proxy.config import load_settings
 
 
@@ -46,6 +39,13 @@ def _fmt_time(ts: float | None) -> str:
     if not ts:
         return "-"
     return datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+
+
+def _trace_time(trace: dict[str, Any]) -> str:
+    try:
+        return datetime.fromisoformat(trace["timestamp"]).astimezone().strftime("%H:%M:%S")
+    except (ValueError, KeyError, TypeError):
+        return "—"
 
 
 def _hidden_win_popen_kwargs() -> dict[str, Any]:
@@ -71,67 +71,8 @@ class CoTProxyTUI(App[None]):
     """Interactive terminal dashboard for cot-summary-proxy."""
 
     TITLE = "CoT Summary Proxy · 控制台"
-    SUB_TITLE = "OpenCode Go / Claude Code 实时思考摘要代理"
-
-    CSS = """
-    Screen {
-        background: $surface;
-    }
-    .panel {
-        border: round $primary;
-        padding: 1 2;
-        margin: 0 0 1 0;
-        height: auto;
-    }
-    .panel-title {
-        text-style: bold;
-        color: $accent;
-        margin-bottom: 1;
-    }
-    .row {
-        height: auto;
-        margin-bottom: 1;
-        align-vertical: middle;
-    }
-    .field-label {
-        width: 24;
-        padding-top: 1;
-        color: $text-muted;
-    }
-    Input, Select {
-        width: 1fr;
-    }
-    Button {
-        margin-right: 1;
-    }
-    #status-banner {
-        border: round $secondary;
-        padding: 1 2;
-        margin-bottom: 1;
-        height: auto;
-    }
-    #feedback-box {
-        border: round $success;
-        padding: 0 2;
-        margin-bottom: 1;
-        height: auto;
-        min-height: 3;
-    }
-    #profiles-table {
-        height: 10;
-        margin-bottom: 1;
-    }
-    #traces-table {
-        height: 12;
-        margin-bottom: 1;
-    }
-    .trace-preview {
-        border: round $secondary;
-        padding: 1 2;
-        height: auto;
-        margin-bottom: 1;
-    }
-    """
+    CSS_PATH = "tui.tcss"
+    AUTO_FOCUS = "Tabs"
 
     BINDINGS = [
         Binding("q", "quit", "退出"),
@@ -141,7 +82,7 @@ class CoTProxyTUI(App[None]):
         Binding("l", "start_local_1b", "启动1B引擎"),
         Binding("1", "tab('tab-status')", "状态"),
         Binding("2", "tab('tab-models')", "模型"),
-        Binding("3", "tab('tab-keys')", "Key管理"),
+        Binding("3", "tab('tab-keys')", "密钥"),
         Binding("4", "tab('tab-traces')", "轨迹"),
     ]
 
@@ -158,174 +99,72 @@ class CoTProxyTUI(App[None]):
         self._local_engine_info: dict[str, Any] | None = None
         self._traces_cache: list[dict[str, Any]] = []
         self._profiles_cache: list[dict[str, Any]] = []
-        self._models_cache: list[str] = [
-            "deepseek-v4.1-flash",
-            "glm-5.4",
-            "kimi-k3.2-flash",
-            "minimax-m4",
-            "hy4-flash",
-        ]
+        self._active_profile: str | None = None
+        self._pending_delete: str | None = None
         self._forms_initialized = False
+        self._refresh_lock = asyncio.Lock()
+        self._checked = False
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
+        with Horizontal(id="mast"):
+            yield Static("▂▄▆  CoT Proxy", id="brand")
+            yield Static("正在连接", id="status-banner")
+            yield Static(id="clock")
         with TabbedContent(initial="tab-status"):
-            with TabPane("1 状态监控", id="tab-status"):
-                with VerticalScroll():
-                    yield Static("正在连接本地代理...", id="status-banner")
-                    with Horizontal(classes="row"):
-                        yield Button("启动代理", id="btn-start-proxy", variant="success")
-                        yield Button("停止代理", id="btn-stop-proxy", variant="error")
-                        yield Button("启动 1B 引擎", id="btn-start-1b", variant="success")
-                        yield Button("停止本地引擎", id="btn-stop-local", variant="error")
-                        yield Button("切换 摘要/透传", id="btn-toggle-mode", variant="primary")
-                        yield Button("切换播报风格", id="btn-toggle-style", variant="primary")
-                        yield Button("测试摘要器", id="btn-test-sum", variant="warning")
-                        yield Button("刷新", id="btn-refresh")
-                    yield Static("提示：点击「启动 1B 引擎」可一键拉起本地 MiniCPM5-1B UDQ8（~87ms），点「测试摘要器」实时验证。", id="feedback-box")
-                    with Vertical(classes="panel"):
-                        yield Label("实时配置摘要", classes="panel-title")
-                        yield Static("-", id="status-detail")
+            for title, pane_id, content in (
+                ("1  总览", "tab-status", views.overview(self.proxy_url)),
+                ("2  模型与播报", "tab-models", views.models(self._local_url)),
+                ("3  密钥", "tab-keys", views.keys()),
+                ("4  请求轨迹", "tab-traces", views.traces()),
+            ):
+                with TabPane(title, id=pane_id):
+                    with VerticalScroll(classes="page"):
+                        yield from content
 
-            with TabPane("2 模型与播报", id="tab-models"):
-                with VerticalScroll():
-                    with Vertical(classes="panel"):
-                        yield Label("思考模型与强度设置 (OpenCode / 上游)", classes="panel-title")
-                        with Horizontal(classes="row"):
-                            yield Label("当前思考模型", classes="field-label")
-                            yield Input(value="deepseek-v4.1-flash", id="inp-thinking-model")
-                        with Horizontal(classes="row"):
-                            yield Label("强制覆盖客户端模型", classes="field-label")
-                            yield Checkbox("启用代理层模型覆盖 (关闭则跟随 OpenCode 选择)", id="chk-model-override")
-                        with Horizontal(classes="row"):
-                            yield Label("代理层思考强度覆盖", classes="field-label")
-                            yield Select(
-                                [
-                                    ("跟随客户端 variant (推荐)", "auto"),
-                                    ("off (关闭思考)", "off"),
-                                    ("low", "low"),
-                                    ("medium", "medium"),
-                                    ("high", "high"),
-                                    ("xhigh", "xhigh"),
-                                    ("max", "max"),
-                                ],
-                                value="auto",
-                                id="sel-effort-override",
-                                allow_blank=False,
-                            )
-                        with Horizontal(classes="row"):
-                            yield Label("同步到 OpenCode 模型列表", classes="field-label")
-                            yield Input(
-                                value="deepseek-v4.1-flash, glm-5.4, kimi-k3.2-flash, minimax-m4",
-                                id="inp-sync-models",
-                                placeholder="逗号分隔的模型 ID，自动附加 off/low/medium/high/xhigh/max 强度",
-                            )
-                        with Horizontal(classes="row"):
-                            yield Button("拉取 OpenCode Go 可用模型", id="btn-fetch-models", variant="primary")
-                            yield Button("同步模型与思考强度到 OpenCode", id="btn-sync-opencode", variant="success")
-                        yield Static("可用模型列表：点击「拉取 OpenCode Go 可用模型」查看", id="lbl-fetched-models")
+        with VerticalScroll(id="feedback"):
+            yield Static("正在检查本地服务…", id="feedback-box", markup=False)
+        with Horizontal(id="shortcuts"):
+            yield Button("R 刷新", id="btn-refresh")
+            yield Button("T 测试摘要", id="shortcut-test")
+            yield Button("S 启动代理", id="shortcut-start", classes="optional")
+            yield Button("L 启动引擎", id="shortcut-local", classes="optional")
+            yield Button("Q 退出", id="btn-quit")
+            yield Static("每 2 秒刷新", id="shortcut-note", classes="muted grow")
 
-                    with Vertical(classes="panel"):
-                        yield Label("摘要模型与播报风格", classes="panel-title")
-                        with Horizontal(classes="row"):
-                            yield Label("播报风格", classes="field-label")
-                            yield Select(
-                                [
-                                    ("阶段小标题 + 我在... (混合推荐)", "zh_hybrid"),
-                                    ("我在... (纯中文单句)", "zh_wozai"),
-                                    ("仅阶段小标题 (极简大纲)", "zh_outline"),
-                                    ("I'm ... (English one-liner)", "en_im"),
-                                ],
-                                value="zh_hybrid",
-                                id="sel-style",
-                                allow_blank=False,
-                            )
-                        with Horizontal(classes="row"):
-                            yield Label("代理模式", classes="field-label")
-                            yield Select(
-                                [
-                                    ("llm (实时流式摘要)", "llm"),
-                                    ("passthrough (原始 CoT 透传)", "passthrough"),
-                                    ("mock (本地无模型调试)", "mock"),
-                                ],
-                                value="llm",
-                                id="sel-mode",
-                                allow_blank=False,
-                            )
-                        with Horizontal(classes="row"):
-                            yield Label("摘要模型 ID", classes="field-label")
-                            yield Input(value="minicpm5-1b-cot-summary", id="inp-sum-model")
-                        with Horizontal(classes="row"):
-                            yield Label("摘要后端 Base URL", classes="field-label")
-                            yield Input(value="http://127.0.0.1:8081/v1", id="inp-sum-url")
-                        with Horizontal(classes="row"):
-                            yield Label("软切分阈值 (字符)", classes="field-label")
-                            yield Input(value="360", id="inp-soft-chars")
-                        with Horizontal(classes="row"):
-                            yield Label("收尾等待上限 (秒)", classes="field-label")
-                            yield Input(value="0.8", id="inp-flush-timeout")
-                        with Horizontal(classes="row"):
-                            yield Button("保存并热生效", id="btn-save-models", variant="success")
-                            yield Button("预设: 本地 MiniCPM5-1B UDQ8", id="btn-preset-local-1b", variant="primary")
-                            yield Button("预设: 本地 MiniCPM5-2B UDQ8", id="btn-preset-local-2b")
-                            yield Button("预设: OpenCode Go hy4-flash", id="btn-preset-hy4")
+    def on_resize(self, event: events.Resize) -> None:
+        width = event.size.width
+        self.screen.set_class(width < 96 or event.size.height < 30, "small")
+        self.screen.set_class(width < 76, "narrow")
+        self.screen.set_class(width < 44, "tiny")
+        if self._traces_cache:
+            self._render_activity(self._traces_cache, False)
 
-            with TabPane("3 Key 管理", id="tab-keys"):
-                with VerticalScroll():
-                    with Vertical(classes="panel"):
-                        yield Label("已配置的 OpenCode Key Profiles (点击行可编辑)", classes="panel-title")
-                        yield DataTable(id="profiles-table", cursor_type="row")
-                        with Horizontal(classes="row"):
-                            yield Button("启用选中 Profile", id="btn-activate-profile", variant="success")
-                            yield Button("删除选中 Profile", id="btn-delete-profile", variant="error")
-                    with Vertical(classes="panel"):
-                        yield Label("新增 / 编辑 OpenCode Key Profile", classes="panel-title")
-                        with Horizontal(classes="row"):
-                            yield Label("Profile 名称", classes="field-label")
-                            yield Input(placeholder="例如: go-main / go-backup", id="inp-prof-name")
-                        with Horizontal(classes="row"):
-                            yield Label("OpenCode API Key", classes="field-label")
-                            yield Input(
-                                placeholder="输入新 Key，或填 from-claude-settings；留空则保留原 Key",
-                                password=True,
-                                id="inp-prof-key",
-                            )
-                        with Horizontal(classes="row"):
-                            yield Label("OpenAI Base URL", classes="field-label")
-                            yield Input(value="https://opencode.ai/inference/go/openai", id="inp-prof-openai")
-                        with Horizontal(classes="row"):
-                            yield Label("Anthropic Base URL", classes="field-label")
-                            yield Input(value="https://opencode.ai/inference/go/anthropic", id="inp-prof-anthropic")
-                        with Horizontal(classes="row"):
-                            yield Label("Session Header", classes="field-label")
-                            yield Input(value="ses_cot_proxy_local", id="inp-prof-session")
-                        with Horizontal(classes="row"):
-                            yield Button("保存并立即启用", id="btn-save-activate-prof", variant="success")
-                            yield Button("仅保存 Profile", id="btn-save-prof", variant="primary")
+    def on_mount(self) -> None:
+        self.query_one("#profiles-table", DataTable).add_columns("状态", "名称", "密钥")
+        self.query_one("#traces-table", DataTable).add_columns(
+            "时间", "模型", "原文/摘要", "压缩比", "首句", "摘要/跳过"
+        )
+        self.query_one("#proxy-address", Static).update(self.proxy_url)
+        self.query_one("#engine-address", Static).update(self._local_url)
+        self._update_clock()
+        self.set_interval(1, self._update_clock)
+        self._poll()
+        self.set_interval(2, self._poll)
 
-            with TabPane("4 轨迹对比", id="tab-traces"):
-                with VerticalScroll():
-                    yield DataTable(id="traces-table", cursor_type="row")
-                    yield Static("点击上方任意一条轨迹查看「播报摘要」与「原始 CoT」对比。", id="trace-summary-view", classes="trace-preview")
-                    yield Static("", id="trace-raw-view", classes="trace-preview")
+    def _update_clock(self) -> None:
+        self.query_one("#clock", Static).update(datetime.now().strftime("%H:%M:%S"))
 
-        yield Footer()
-
-    async def on_mount(self) -> None:
-        prof_table = self.query_one("#profiles-table", DataTable)
-        prof_table.add_columns("状态", "Profile", "API Key", "OpenAI URL", "Session")
-
-        trace_table = self.query_one("#traces-table", DataTable)
-        trace_table.add_columns("时间", "模型", "原文/摘要", "压缩比", "首句延迟", "摘要/跳过")
-
-        await self._refresh_all()
-        self.set_interval(2.0, self._refresh_all)
+    @work
+    async def _poll(self) -> None:
+        if not self._refresh_lock.locked():
+            await self._refresh_all()
 
     async def on_unmount(self) -> None:
         await self._client.aclose()
 
     def action_tab(self, tab_id: str) -> None:
         self.query_one(TabbedContent).active = tab_id
+        self.query_one(Tabs).focus()
 
     async def action_refresh_now(self) -> None:
         await self._refresh_all()
@@ -340,8 +179,12 @@ class CoTProxyTUI(App[None]):
     async def action_start_local_1b(self) -> None:
         await self._start_local_engine(Path(self._settings.local_model_1b_path), "minicpm5-1b-cot-summary")
 
-    def _set_feedback(self, text: str) -> None:
-        self.query_one("#feedback-box", Static).update(text)
+    def _set_feedback(self, text: str, tone: str = "") -> None:
+        box = self.query_one("#feedback-box", Static)
+        box.set_class(tone == "failure", "failure")
+        box.set_class(tone == "success", "success")
+        box.update(text)
+        self.query_one("#feedback", VerticalScroll).scroll_home(animate=False)
 
     async def _probe_local_engine(self) -> dict[str, Any] | None:
         try:
@@ -361,97 +204,166 @@ class CoTProxyTUI(App[None]):
         except Exception:
             return None
 
-    async def _refresh_all(self) -> None:
-        self._local_engine_info = await self._probe_local_engine()
+    async def _get_json(self, path: str) -> dict[str, Any] | None:
         try:
-            resp = await self._client.get(f"{self.proxy_url}/_proxy/status")
-            resp.raise_for_status()
-            data = resp.json()
-            self._last_status = data
-            self._render_status(data)
-            self._render_profiles(data.get("config") or {})
-            if not self._forms_initialized:
-                self._sync_forms_from_config(data.get("config") or {})
-                self._forms_initialized = True
-        except Exception:
-            self._last_status = None
-            eng_line = (
-                f"[bold green]● 本地摘要引擎运行中[/bold green] ({self._local_engine_info['model']} @ {self._local_url})"
-                if self._local_engine_info
-                else f"[yellow]○ 本地摘要引擎未运行[/yellow] ({self._local_url})"
-            )
-            self.query_one("#status-banner", Static).update(
-                f"[bold red]● 代理未运行[/bold red]  地址: {self.proxy_url}   {eng_line}\n"
-                "按 [bold]s[/bold] 启动代理，按 [bold]l[/bold] 启动本地 1B 摘要引擎。"
-            )
-            self.query_one("#status-detail", Static).update("等待连接本地代理...")
-            return
+            response = await self._client.get(f"{self.proxy_url}/_proxy/{path}", timeout=2)
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else None
+        except (httpx.HTTPError, ValueError):
+            return None
 
-        try:
-            tr_resp = await self._client.get(f"{self.proxy_url}/_proxy/traces?limit=25")
-            if tr_resp.status_code == 200:
-                self._traces_cache = tr_resp.json().get("traces") or []
-                self._render_traces()
-        except Exception:
-            pass
+    async def _refresh_all(self) -> None:
+        async with self._refresh_lock:
+            status, self._local_engine_info = await asyncio.gather(
+                self._get_json("status"), self._probe_local_engine()
+            )
+            if status is not None and not isinstance(status.get("config"), dict):
+                status = None
+            self._last_status = status
+            self._render_status(status or {})
+            cfg = (status or {}).get("config") or {}
+            self._render_profiles(cfg)
+            if cfg and not self._forms_initialized:
+                self._sync_forms_from_config(cfg)
+                self._forms_initialized = True
+            if not self._checked:
+                self._checked = True
+                self._set_feedback("点击标签或按数字 1–4 切换页面。")
+
+            response = await self._get_json("traces?limit=25") if status else None
+            records = (response or {}).get("traces") or []
+            if records != self._traces_cache:
+                self._render_traces(records)
+            self._render_activity(records, bool(status) and response is None)
 
     def _render_status(self, data: dict[str, Any]) -> None:
         cfg = data.get("config") or {}
-        style_map = {
-            "zh_hybrid": "阶段小标题+我在",
-            "zh_wozai": "我在... (中文)",
-            "zh_outline": "仅阶段小标题",
-            "en_im": "I'm ... (EN)",
-        }
-        style_label = style_map.get(str(cfg.get("summary_style")), str(cfg.get("summary_style")))
-        key_badge = "[green]Key 就绪[/green]" if data.get("key_ready") else "[red]Key 未配置[/red]"
-        comp = f"{data['avg_compression_ratio']}x" if data.get("avg_compression_ratio") else "-"
-        lat = f"{data['avg_first_summary_latency_ms']} ms" if data.get("avg_first_summary_latency_ms") else "-"
-
-        eng_badge = (
-            f"[bold green]● 本地引擎在线[/bold green] ({self._local_engine_info['model']})"
-            if self._local_engine_info
-            else "[yellow]○ 本地引擎未启动 (:8081)[/yellow]"
+        engine = self._local_engine_info
+        online = bool(data)
+        self.query_one("#tab-status").set_class(not online, "offline")
+        self.query_one("#profile-hint", Static).update(
+            "点击或按回车编辑选中的配置。" if online else "启动代理后可读取和保存密钥。"
         )
-
-        banner = (
-            f"[bold green]● 代理运行中[/bold green] ({self.proxy_url})   "
-            f"{eng_badge}   "
-            f"运行: {_fmt_uptime(data.get('uptime_sec'))}   "
-            f"活跃流: [bold]{data.get('active_streams', 0)}[/bold]   "
-            f"总请求: [bold]{data.get('total_requests', 0)}[/bold]   "
-            f"Shadow缓存: [bold]{data.get('shadow_cache_size', 0)}[/bold] (命中 {data.get('shadow_hits', 0)} / 未命中 {data.get('shadow_misses', 0)})\n"
-            f"Profile: [bold cyan]{cfg.get('active_profile')}[/bold cyan] ({key_badge})   "
-            f"摘要模型: [bold yellow]{cfg.get('summarizer_model')}[/bold yellow]   "
-            f"风格: [bold magenta]{style_label}[/bold magenta]   "
-            f"模式: [bold]{cfg.get('summarizer_mode')}[/bold]"
+        for name in ("save-prof", "save-activate-prof", "save-models", "fetch-models", "sync-opencode", "reset-models"):
+            self.query_one(f"#btn-{name}", Button).disabled = not online
+        self.query_one("#shortcut-start").set_class(online, "hidden")
+        self.query_one("#shortcut-local").set_class(bool(engine), "hidden")
+        self.query_one("#shortcut-test").set_class(not online, "hidden")
+        self.query_one("#status-banner", Static).update(
+            "[#62e4c3]●  代理在线[/]" if online else "[#ffca85]○  代理离线[/]"
         )
-        self.query_one("#status-banner", Static).update(banner)
-
-        prof_detail = cfg.get("active_profile_detail") or {}
-        detail = "\n".join(
-            [
-                f"当前思考模型: {cfg.get('thinking_model')}  (强制覆盖: {'开' if cfg.get('thinking_model_override') else '关'}, 强度覆盖: {cfg.get('reasoning_effort_override')})",
-                f"最近处理模型: {data.get('last_model') or '-'}   最近请求时间: {_fmt_time(data.get('last_request_at'))}",
-                f"平均压缩比: {comp}   平均首句延迟: {lat}",
-                f"上游 OpenAI: {prof_detail.get('openai_base_url', '-')}",
-                f"上游 Key: {prof_detail.get('api_key_masked', '-')}   摘要后端: {cfg.get('summarizer_base_url', '-')}",
-                f"最近异常: {data.get('last_error') or '无'}",
-            ]
+        for name, title, running, start, stop in (
+            ("proxy", "本地代理", online, "proxy", "proxy"),
+            ("engine", "本地引擎", bool(engine), "1b", "local"),
+        ):
+            badge = "[#62e4c3]● 在线[/]" if running else "[#9aadc4]○ 离线[/]"
+            self.query_one(f"#{name}-state", Static).update(f"[bold]{title}[/]  {badge}")
+            start_button = self.query_one(f"#btn-start-{start}", Button)
+            start_button.disabled = False
+            start_button.display = not running
+            self.query_one(f"#btn-stop-{stop}", Button).display = running
+        self.query_one("#proxy-note", Static).update(
+            f"已运行  {_fmt_uptime(data.get('uptime_sec'))}" if online else "启动后可连接客户端"
         )
-        self.query_one("#status-detail", Static).update(detail)
+        self.query_one("#engine-note", Static).update(
+            engine["model"] if engine else "使用远程摘要时无需启动"
+        )
+        for name, key, unit in (
+            ("requests", "total_requests", ""), ("streams", "active_streams", ""),
+            ("latency", "avg_first_summary_latency_ms", " ms"), ("ratio", "avg_compression_ratio", "×"),
+        ):
+            value = data.get(key)
+            self.query_one(f"#metric-{name}", Static).update(
+                f"{value:,}{unit}" if value is not None else "—"
+            )
+        mode = cfg.get("summarizer_mode")
+        style = cfg.get("summary_style")
+        profile = cfg.get("active_profile") or "—"
+        if online and not data.get("key_ready"):
+            profile += " · 缺少密钥"
+        for key, value in (
+            ("mode", views.MODES.get(mode)), ("style", views.STYLES.get(style)),
+            ("model", cfg.get("summarizer_model")), ("profile", profile),
+        ):
+            self.query_one(f"#current-{key}", Static).update(value or "—")
+        for name in ("toggle-style", "toggle-mode", "test-sum"):
+            self.query_one(f"#btn-{name}", Button).disabled = not online
+        error = self.query_one("#recent-error", Static)
+        error.display = bool(data.get("last_error"))
+        if error.display:
+            error.update(f"最近异常  {data['last_error']}")
+
+        prof = cfg.get("active_profile_detail") or {}
+        effort = cfg.get("reasoning_effort_override", "auto")
+        override = "强制指定" if cfg.get("thinking_model_override") else "跟随客户端"
+        detail = [
+            f"思考模型  {cfg.get('thinking_model')}  ·  {override}  ·  强度 {views.EFFORTS.get(effort, effort)}",
+            f"最近请求  {_fmt_time(data.get('last_request_at'))}  ·  {data.get('last_model') or '—'}",
+            f"上下文缓存  {data.get('shadow_cache_size', 0)} 条  ·  命中 {data.get('shadow_hits', 0)}  ·  未命中 {data.get('shadow_misses', 0)}",
+            f"上游地址  {prof.get('openai_base_url', '—')}",
+            f"上游密钥  {prof.get('api_key_masked', '—')}",
+            f"摘要后端  {cfg.get('summarizer_base_url', '—')}",
+            f"首句延迟和压缩比基于最近 {data.get('total_traces', 0)} 条轨迹。",
+        ]
+        self.query_one("#status-detail", Static).update("\n".join(detail) if online else "等待连接代理")
+
+    def _render_activity(self, records: list[dict[str, Any]], failed: bool) -> None:
+        status = self._last_status
+        if not status:
+            note = "代理离线，暂无轨迹。"
+            content = Text()
+        elif failed:
+            note = "轨迹读取失败，稍后自动重试。"
+            content = Text(note, style="#ffca85")
+        elif not records:
+            note = "暂无记录。客户端发起请求后，轨迹会自动显示。"
+            content = Text("等待首条轨迹\n\n", style="#9aadc4")
+            if not status.get("key_ready"):
+                content.append("请先在「密钥」中配置上游密钥。", style="#ffca85")
+            else:
+                content.append("从 OpenCode 或 Claude Code 发起请求后，这里会显示模型和首句延迟。")
+        else:
+            note = f"最近 {len(records)} 条  ·  本地时间  ·  点击或按回车对比摘要与原文"
+            content = Text()
+            latencies = [r["first_summary_latency_ms"] for r in reversed(records)
+                         if r.get("first_summary_latency_ms") is not None]
+            if latencies:
+                low, high = min(latencies), max(latencies)
+                bars = "".join("▁▂▃▄▅▆▇█"[round((v-low)*7/(high-low)) if high > low else 3] for v in latencies)
+                content.append("延迟  " if self.screen.has_class("small") else "首句延迟  ", style="#9aadc4")
+                content.append(bars, style="#62e4c3")
+                content.append("\n\n")
+            compact = self.screen.has_class("small")
+            limit = 4 if compact else 7
+            model_width = (18 if self.size.width < 80 else 19) if compact else 24
+            for i, record in enumerate(records[:limit]):
+                if i:
+                    content.append("\n")
+                content.append(_trace_time(record) + " ", style="#9aadc4")
+                model = str(record.get("model") or "—")
+                if len(model) > model_width:
+                    model = model[:model_width - 1] + "…"
+                content.append(set_cell_size(model, model_width))
+                ms = record.get("first_summary_latency_ms")
+                delay = "—" if ms is None else (f"{ms / 1000:.1f}s" if ms >= 1000 else f"{ms:.0f}ms")
+                content.append(delay.rjust(7 if not compact else 6), style="#91bbff")
+        self.query_one("#activity", Static).update(content)
+        self.query_one("#trace-count", Static).update(note)
+        self.query_one("#traces-table", DataTable).display = bool(records)
+        self.query_one("#comparison").display = bool(records)
 
     def _sync_forms_from_config(self, cfg: dict[str, Any]) -> None:
         self.query_one("#inp-thinking-model", Input).value = str(cfg.get("thinking_model") or "deepseek-v4.1-flash")
         self.query_one("#chk-model-override", Checkbox).value = bool(cfg.get("thinking_model_override"))
         effort = str(cfg.get("reasoning_effort_override") or "auto")
-        if effort in ("auto", "off", "low", "medium", "high", "xhigh", "max"):
+        if effort in views.EFFORTS:
             self.query_one("#sel-effort-override", Select).value = effort
         style = str(cfg.get("summary_style") or "zh_hybrid")
-        if style in ("zh_hybrid", "zh_wozai", "zh_outline", "en_im"):
+        if style in views.STYLES:
             self.query_one("#sel-style", Select).value = style
         mode = str(cfg.get("summarizer_mode") or "llm")
-        if mode in ("llm", "passthrough", "mock"):
+        if mode in views.MODES:
             self.query_one("#sel-mode", Select).value = mode
         self.query_one("#inp-sum-model", Input).value = str(cfg.get("summarizer_model") or "hy4-flash")
         self.query_one("#inp-sum-url", Input).value = str(
@@ -463,82 +375,105 @@ class CoTProxyTUI(App[None]):
     def _render_profiles(self, cfg: dict[str, Any]) -> None:
         profiles = cfg.get("profiles") or []
         active_name = cfg.get("active_profile")
+        self.query_one("#btn-activate-profile", Button).disabled = not profiles
+        self.query_one("#btn-delete-profile", Button).disabled = len(profiles) < 2
+        if profiles == self._profiles_cache and active_name == self._active_profile:
+            return
+        self._pending_delete = None
+        self.query_one("#confirm-delete").display = False
+        selected = self._selected_profile_name()
         self._profiles_cache = profiles
+        self._active_profile = active_name
         table = self.query_one("#profiles-table", DataTable)
-        prev_row = table.cursor_row
         table.clear()
-        for p in profiles:
-            is_active = p.get("name") == active_name
+        for i, profile in enumerate(profiles):
+            name = profile["name"]
             table.add_row(
-                "★ 启用" if is_active else "  备用",
-                str(p.get("name", "")),
-                str(p.get("api_key_masked", "")),
-                str(p.get("openai_base_url", "")),
-                str(p.get("session_id", "")),
-                key=str(p.get("name", "")),
+                Text("● 启用", style="#62e4c3") if name == active_name else "○ 备用",
+                Text(name), Text(profile.get("api_key_masked") or "—"),
+                key=name,
             )
-        if profiles and 0 <= prev_row < len(profiles):
-            table.move_cursor(row=prev_row)
+            if name == selected:
+                table.move_cursor(row=i)
 
-    def _render_traces(self) -> None:
+    def _render_traces(self, records: list[dict[str, Any]]) -> None:
         table = self.query_one("#traces-table", DataTable)
-        prev_row = table.cursor_row
+        previous = self._traces_cache
+        row = table.cursor_row
+        selected = previous[row] if 0 <= row < len(previous) else None
+        self._traces_cache = records
         table.clear()
-        for idx, tr in enumerate(self._traces_cache):
-            ts = str(tr.get("timestamp") or "")[11:19]
+        for idx, tr in enumerate(records):
             raw_c = int(tr.get("raw_chars") or 0)
             sum_c = int(tr.get("summary_chars") or 0)
-            ratio = f"{raw_c / sum_c:.1f}x" if sum_c > 0 else "-"
-            lat = f"{tr.get('first_summary_latency_ms')}ms" if tr.get("first_summary_latency_ms") is not None else "-"
+            ms = tr.get("first_summary_latency_ms")
             table.add_row(
-                ts,
-                str(tr.get("model") or "-"),
-                f"{raw_c}/{sum_c}",
-                ratio,
-                lat,
-                f"{tr.get('chunks_summarized', 0)}/{tr.get('chunks_skipped', 0)}",
+                _trace_time(tr), Text(str(tr.get("model") or "—")),
+                f"{raw_c} / {sum_c}", f"{raw_c / sum_c:.1f}×" if sum_c else "—",
+                f"{ms} ms" if ms is not None else "—",
+                f"{tr.get('chunks_summarized', 0)} / {tr.get('chunks_skipped', 0)}",
                 key=str(idx),
             )
-        if self._traces_cache and 0 <= prev_row < len(self._traces_cache):
-            table.move_cursor(row=prev_row)
+        if selected in records:
+            table.move_cursor(row=records.index(selected))
+        else:
+            self._show_trace(records[0] if records else {})
 
-    async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+    def _show_trace(self, trace: dict[str, Any]) -> None:
+        raw = trace.get("raw_thinking") or "—"
+        if len(raw) > 3000:
+            raw = raw[:3000] + "\n… 仅显示前 3000 字符"
+        for key, label, text in (
+            ("summary", "播报摘要", trace.get("emitted_summary") or "—"),
+            ("raw", "原始思考", raw),
+        ):
+            if trace:
+                label += f"  ·  {trace.get(key + '_chars', 0)} 字符"
+            self.query_one(f"#trace-{key}-title", Static).update(label)
+            self.query_one(f"#trace-{key}-view", Static).update(text)
+        for panel in self.query(".preview"):
+            panel.scroll_home(animate=False)
+
+    def _edit_profile(self, profile: dict[str, Any]) -> None:
+        self.query_one("#editor-title", Static).update("编辑密钥" if profile else "新增密钥")
+        self.query_one("#inp-prof-name", Input).value = profile.get("name", "")
+        self.query_one("#inp-prof-key", Input).value = ""
+        self.query_one("#inp-prof-openai", Input).value = profile.get("openai_base_url", "https://opencode.ai/inference/go/openai")
+        self.query_one("#inp-prof-anthropic", Input).value = profile.get("anthropic_base_url", "https://opencode.ai/inference/go/anthropic")
+        self.query_one("#inp-prof-session", Input).value = profile.get("session_id", "ses_cot_proxy_local")
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id == "profiles-table":
-            name = str(event.row_key.value)
-            for p in self._profiles_cache:
-                if p.get("name") == name:
-                    self.query_one("#inp-prof-name", Input).value = str(p.get("name") or "")
-                    self.query_one("#inp-prof-key", Input).value = ""
-                    self.query_one("#inp-prof-openai", Input).value = str(p.get("openai_base_url") or "")
-                    self.query_one("#inp-prof-anthropic", Input).value = str(p.get("anthropic_base_url") or "")
-                    self.query_one("#inp-prof-session", Input).value = str(p.get("session_id") or "")
-                    self._set_feedback(f"已选中 Profile `{name}`，可点击「启用选中 Profile」或编辑后保存。")
+            for profile in self._profiles_cache:
+                if profile["name"] == event.row_key.value:
+                    self._edit_profile(profile)
+                    self._set_feedback(f"正在编辑「{profile['name']}」，留空可保留原密钥。")
                     break
-        elif event.data_table.id == "traces-table":
-            try:
-                idx = int(str(event.row_key.value))
-                tr = self._traces_cache[idx]
-            except (ValueError, IndexError):
-                return
-            self.query_one("#trace-summary-view", Static).update(
-                f"[bold green]播报摘要 ({tr.get('model')})：[/bold green]\n{tr.get('emitted_summary') or '(空)'}"
-            )
-            raw_text = str(tr.get("raw_thinking") or "")
-            if len(raw_text) > 3000:
-                raw_text = raw_text[:3000] + "\n... (已截断，完整内容见 traces/ 目录 JSONL)"
-            self.query_one("#trace-raw-view", Static).update(
-                f"[bold yellow]原始 CoT ({tr.get('raw_chars', 0)} 字符)：[/bold yellow]\n{raw_text}"
-            )
+        elif event.data_table.id == "traces-table" and event.cursor_row < len(self._traces_cache):
+            self._show_trace(self._traces_cache[event.cursor_row])
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id
-        if bid == "btn-refresh":
+        if bid == "btn-quit":
+            self.exit()
+        elif bid in ("btn-open-traces", "btn-open-models", "btn-open-keys"):
+            self.action_tab("tab-" + bid.removeprefix("btn-open-"))
+        elif bid == "btn-new-profile":
+            self._edit_profile({})
+            self.query_one("#inp-prof-name", Input).focus()
+        elif bid == "btn-reset-models":
+            if self._last_status:
+                self._sync_forms_from_config(self._last_status["config"])
+                self._set_feedback("已恢复代理当前配置。")
+            else:
+                self._set_feedback("代理离线，无法读取配置。", "failure")
+        elif bid == "btn-refresh":
             await self.action_refresh_now()
-        elif bid == "btn-start-proxy":
+        elif bid in ("btn-start-proxy", "shortcut-start"):
             await self._start_proxy_process()
         elif bid == "btn-stop-proxy":
             await self._stop_proxy_process()
-        elif bid == "btn-start-1b":
+        elif bid in ("btn-start-1b", "shortcut-local"):
             await self._start_local_engine(Path(self._settings.local_model_1b_path), "minicpm5-1b-cot-summary")
         elif bid == "btn-stop-local":
             await self._stop_local_engine()
@@ -546,7 +481,7 @@ class CoTProxyTUI(App[None]):
             await self._toggle_mode()
         elif bid == "btn-toggle-style":
             await self._toggle_style()
-        elif bid == "btn-test-sum":
+        elif bid in ("btn-test-sum", "shortcut-test"):
             await self._run_summarizer_test()
         elif bid == "btn-fetch-models":
             await self._fetch_models()
@@ -554,32 +489,22 @@ class CoTProxyTUI(App[None]):
             await self._sync_opencode()
         elif bid == "btn-save-models":
             await self._save_model_settings()
-        elif bid == "btn-preset-hy4":
-            self.query_one("#inp-sum-model", Input).value = "hy4-flash"
-            self.query_one("#inp-sum-url", Input).value = "https://opencode.ai/inference/go/openai/v1"
+        elif bid in ("btn-preset-local-1b", "btn-preset-local-2b", "btn-preset-hy4"):
+            size = bid.split("-")[-1]
+            local = size != "hy4"
+            model = f"minicpm5-{size}-cot-summary" if local else "hy4-flash"
+            self.query_one("#inp-sum-model", Input).value = model
+            self.query_one("#inp-sum-url", Input).value = (
+                f"{self._local_url}/v1" if local else "https://opencode.ai/inference/go/openai/v1"
+            )
             self.query_one("#inp-soft-chars", Input).value = "360"
-            self.query_one("#inp-flush-timeout", Input).value = "4.0"
-            self._set_feedback("已填入 OpenCode Go · hy4-flash 预设，点击「保存并热生效」即可应用。")
-        elif bid == "btn-preset-local-1b":
-            self.query_one("#sel-style", Select).value = "zh_hybrid"
-            self.query_one("#inp-sum-model", Input).value = "minicpm5-1b-cot-summary"
-            self.query_one("#inp-sum-url", Input).value = f"{self._local_url}/v1"
-            self.query_one("#inp-soft-chars", Input).value = "360"
-            self.query_one("#inp-flush-timeout", Input).value = "0.8"
-            await self._save_model_settings()
-            self._set_feedback("已切换到本地 MiniCPM5-1B UDQ8（zh_hybrid，~87ms）并热生效！如引擎未启动请点「启动 1B 引擎」。")
-        elif bid == "btn-preset-local-2b":
-            self.query_one("#sel-style", Select).value = "zh_hybrid"
-            self.query_one("#inp-sum-model", Input).value = "minicpm5-2b-cot-summary"
-            self.query_one("#inp-sum-url", Input).value = f"{self._local_url}/v1"
-            self.query_one("#inp-soft-chars", Input).value = "360"
-            self.query_one("#inp-flush-timeout", Input).value = "1.0"
-            m2b = Path(self._settings.local_model_2b_path)
-            if not m2b.exists():
-                self._set_feedback(f"已填入 2B 预设（尚未检测到 {m2b}，就绪后再保存启用）。")
+            self.query_one("#inp-flush-timeout", Input).value = {"1b": "0.8", "2b": "1.0", "hy4": "4.0"}[size]
+            if local:
+                self.query_one("#sel-style", Select).value = "zh_hybrid"
+            if size == "2b" and not Path(self._settings.local_model_2b_path).exists():
+                self._set_feedback("已填入 2B 预设，未检测到本地 2B 模型文件，请确认后再保存。")
             else:
-                await self._save_model_settings()
-                self._set_feedback("已切换到本地 MiniCPM5-2B UDQ8 并热生效！")
+                self._set_feedback(f"已填入 {model} 预设，点击「保存并立即应用」生效。")
         elif bid == "btn-save-prof":
             await self._save_profile(activate=False)
         elif bid == "btn-save-activate-prof":
@@ -587,9 +512,23 @@ class CoTProxyTUI(App[None]):
         elif bid == "btn-activate-profile":
             await self._activate_selected_profile()
         elif bid == "btn-delete-profile":
-            await self._delete_selected_profile()
+            self._pending_delete = self._selected_profile_name()
+            if self._pending_delete:
+                self.query_one("#delete-prompt", Static).update(
+                    f"删除「{self._pending_delete}」？保存的密钥也将移除。"
+                )
+                self.query_one("#confirm-delete").display = True
+                self.query_one("#btn-cancel-delete", Button).focus()
+        elif bid in ("btn-cancel-delete", "btn-confirm-delete"):
+            name = self._pending_delete
+            self._pending_delete = None
+            self.query_one("#confirm-delete").display = False
+            if bid == "btn-confirm-delete" and name:
+                await self._delete_profile(name)
 
     async def _start_proxy_process(self) -> None:
+        if not self._checked:
+            await self._refresh_all()
         if self._last_status is not None:
             self._set_feedback("代理已在运行中，无需重复启动。")
             return
@@ -612,15 +551,16 @@ class CoTProxyTUI(App[None]):
             if self._last_status is not None:
                 self._set_feedback(f"代理已启动并监听 {self.proxy_url}。")
                 return
-            time.sleep(0.25)
-        self._set_feedback(f"代理启动超时，请检查日志：{log_path}")
+            await asyncio.sleep(0.25)
+        self._set_feedback(f"代理启动超时，请检查日志：{log_path}", "failure")
 
     async def _stop_proxy_process(self) -> None:
         if sys.platform != "win32":
             self._set_feedback("请手动停止后台 cot-proxy 进程。")
             return
         port = self._settings.proxy_port
-        subprocess.run(
+        await asyncio.to_thread(
+            subprocess.run,
             [
                 "powershell",
                 "-NoProfile",
@@ -638,12 +578,14 @@ class CoTProxyTUI(App[None]):
         self._set_feedback(f"已尝试停止端口 {port} 上的代理进程。")
 
     async def _start_local_engine(self, model_path: Path, alias: str) -> None:
+        if not self._checked:
+            await self._refresh_all()
         server_bin = shutil.which(self._settings.llama_server_bin) or self._settings.llama_server_bin
         if not Path(server_bin).exists():
-            self._set_feedback(f"未找到 llama-server（请在 .env 配置 LLAMA_SERVER_BIN）: {self._settings.llama_server_bin}")
+            self._set_feedback(f"未找到 llama-server（请在 .env 配置 LLAMA_SERVER_BIN）: {self._settings.llama_server_bin}", "failure")
             return
         if not model_path.exists():
-            self._set_feedback(f"未找到本地模型文件（请在 .env 配置 LOCAL_MODEL_1B_PATH）: {model_path}")
+            self._set_feedback(f"未找到本地模型文件（请在 .env 配置 LOCAL_MODEL_1B_PATH）: {model_path}", "failure")
             return
         if self._local_engine_info is not None:
             self._set_feedback(f"本地引擎已在 {self._local_url} 运行 ({self._local_engine_info['model']})。")
@@ -688,14 +630,15 @@ class CoTProxyTUI(App[None]):
                 await self._refresh_all()
                 self._set_feedback(f"本地引擎 {alias} 已就绪 ({self._local_url})！")
                 return
-            time.sleep(0.3)
-        self._set_feedback(f"本地引擎启动较慢或失败，请查看日志：{log_path}")
+            await asyncio.sleep(0.3)
+        self._set_feedback(f"本地引擎启动较慢或失败，请查看日志：{log_path}", "failure")
 
     async def _stop_local_engine(self) -> None:
         if sys.platform != "win32":
             self._set_feedback(f"请手动停止端口 {self._local_port} 上的 llama-server 进程。")
             return
-        subprocess.run(
+        await asyncio.to_thread(
+            subprocess.run,
             [
                 "powershell",
                 "-NoProfile",
@@ -709,7 +652,10 @@ class CoTProxyTUI(App[None]):
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         await self._refresh_all()
-        self._set_feedback(f"已停止端口 {self._local_port} 上的本地摘要引擎并释放显存。")
+        if self._local_engine_info:
+            self._set_feedback("本地引擎仍在运行，请检查进程权限。", "failure")
+        else:
+            self._set_feedback("本地引擎已离线。")
 
     async def _toggle_mode(self) -> None:
         if not self._last_status:
@@ -717,36 +663,44 @@ class CoTProxyTUI(App[None]):
             return
         cur = (self._last_status.get("config") or {}).get("summarizer_mode", "llm")
         nxt = "passthrough" if cur == "llm" else "llm"
-        await self._post_config({"summarizer_mode": nxt})
-        self._set_feedback(f"代理模式已切换为: {nxt}")
+        if await self._post_config({"summarizer_mode": nxt}):
+            self.query_one("#sel-mode", Select).value = nxt
+            self._set_feedback(f"已切换为{views.MODES[nxt]}。", "success")
 
     async def _toggle_style(self) -> None:
         if not self._last_status:
             self._set_feedback("代理未运行，无法切换风格。")
             return
-        order = ["zh_hybrid", "zh_wozai", "zh_outline", "en_im"]
+        order = list(views.STYLES)
         cur = (self._last_status.get("config") or {}).get("summary_style", "zh_hybrid")
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "zh_hybrid"
-        await self._post_config({"summary_style": nxt})
-        self.query_one("#sel-style", Select).value = nxt
-        self._set_feedback(f"播报风格已切换为: {nxt}")
+        if await self._post_config({"summary_style": nxt}):
+            self.query_one("#sel-style", Select).value = nxt
+            self._set_feedback(f"播报风格已切换为「{views.STYLES[nxt]}」。", "success")
 
-    async def _post_config(self, updates: dict[str, Any]) -> None:
+    async def _post_config(self, updates: dict[str, Any]) -> bool:
         try:
             r = await self._client.post(f"{self.proxy_url}/_proxy/config", json=updates)
             r.raise_for_status()
             await self._refresh_all()
-        except Exception as exc:
-            self._set_feedback(f"更新配置失败: {exc}")
+            return True
+        except httpx.HTTPError as exc:
+            self._set_feedback(f"更新配置失败  {exc}", "failure")
+            return False
 
     async def _save_model_settings(self) -> None:
+        if not self._last_status:
+            self._set_feedback("请先启动本地代理，再保存设置。", "failure")
+            return
         sum_url = self.query_one("#inp-sum-url", Input).value.strip()
         is_local = "127.0.0.1" in sum_url or "localhost" in sum_url
         try:
-            soft_chars = int(self.query_one("#inp-soft-chars", Input).value.strip() or "480")
-            flush_to = float(self.query_one("#inp-flush-timeout", Input).value.strip() or "2.0")
+            soft_chars = int(self.query_one("#inp-soft-chars", Input).value.strip())
+            flush_to = float(self.query_one("#inp-flush-timeout", Input).value.strip())
+            if soft_chars < 40 or not math.isfinite(flush_to) or flush_to < 0.2:
+                raise ValueError
         except ValueError:
-            self._set_feedback("软切分阈值或收尾超时格式无效，请填数字。")
+            self._set_feedback("分段字符数至少为 40，收尾时间至少为 0.2 秒。", "failure")
             return
 
         payload = {
@@ -763,24 +717,25 @@ class CoTProxyTUI(App[None]):
             "chunk_soft_chars": soft_chars,
             "final_flush_timeout_sec": flush_to,
         }
-        await self._post_config(payload)
-        self._set_feedback("模型与播报配置已保存并热生效！")
+        if await self._post_config(payload):
+            self._set_feedback("模型与播报设置已保存，立即生效。", "success")
 
     async def _fetch_models(self) -> None:
-        self._set_feedback("正在从当前 Profile 拉取 OpenCode Go 模型列表...")
+        self._set_feedback("正在从当前密钥获取 OpenCode Go 模型列表...")
         try:
             r = await self._client.get(f"{self.proxy_url}/_proxy/models")
             r.raise_for_status()
             models = r.json().get("models") or []
             ids = [m["id"] for m in models if m.get("id")]
             if ids:
-                self._models_cache = ids
                 self.query_one("#lbl-fetched-models", Static).update(
                     "可用模型：" + " , ".join(ids)
                 )
-                self._set_feedback(f"拉取成功，共 {len(ids)} 个可用模型。")
+                self._set_feedback(f"已获取 {len(ids)} 个可用模型。", "success")
+            else:
+                self._set_feedback("上游未返回可用模型。")
         except Exception as exc:
-            self._set_feedback(f"拉取模型失败: {exc}")
+            self._set_feedback(f"拉取模型失败: {exc}", "failure")
 
     async def _sync_opencode(self) -> None:
         raw = self.query_one("#inp-sync-models", Input).value
@@ -795,12 +750,12 @@ class CoTProxyTUI(App[None]):
                 f"已同步 {len(res.get('models', []))} 个模型（含 off/low/medium/high/xhigh/max 强度）到 {res.get('path')}，重启 OpenCode 生效。"
             )
         except Exception as exc:
-            self._set_feedback(f"同步到 OpenCode 失败: {exc}")
+            self._set_feedback(f"同步到 OpenCode 失败: {exc}", "failure")
 
     async def _save_profile(self, *, activate: bool) -> None:
         name = self.query_one("#inp-prof-name", Input).value.strip()
         if not name:
-            self._set_feedback("请填写 Profile 名称。")
+            self._set_feedback("请填写配置名称。")
             return
         payload = {
             "name": name,
@@ -815,10 +770,11 @@ class CoTProxyTUI(App[None]):
             r.raise_for_status()
             self.query_one("#inp-prof-key", Input).value = ""
             await self._refresh_all()
-            action = "保存并已启用" if activate else "已保存"
-            self._set_feedback(f"Profile `{name}` {action}！")
+            self.query_one("#editor-title", Static).update("编辑密钥")
+            action = "已保存并启用" if activate else "已保存"
+            self._set_feedback(f"密钥配置「{name}」 {action}！")
         except Exception as exc:
-            self._set_feedback(f"保存 Profile 失败: {exc}")
+            self._set_feedback(f"保存密钥配置失败: {exc}", "failure")
 
     def _selected_profile_name(self) -> str | None:
         table = self.query_one("#profiles-table", DataTable)
@@ -829,41 +785,43 @@ class CoTProxyTUI(App[None]):
     async def _activate_selected_profile(self) -> None:
         name = self._selected_profile_name()
         if not name:
-            self._set_feedback("请先在表格中选中一个 Profile。")
+            self._set_feedback("请先在表格中选择一项密钥配置。")
             return
         try:
             r = await self._client.post(f"{self.proxy_url}/_proxy/profiles/{name}/activate")
             r.raise_for_status()
             await self._refresh_all()
-            self._set_feedback(f"已切换到 Profile `{name}`，立即生效。")
+            self._set_feedback(f"已切换到密钥配置「{name}」，立即生效。")
         except Exception as exc:
-            self._set_feedback(f"切换 Profile 失败: {exc}")
+            self._set_feedback(f"切换密钥配置失败: {exc}", "failure")
 
-    async def _delete_selected_profile(self) -> None:
-        name = self._selected_profile_name()
-        if not name:
-            self._set_feedback("请先在表格中选中一个 Profile。")
-            return
+    async def _delete_profile(self, name: str) -> None:
         try:
             r = await self._client.delete(f"{self.proxy_url}/_proxy/profiles/{name}")
             r.raise_for_status()
             await self._refresh_all()
-            self._set_feedback(f"已删除 Profile `{name}`。")
+            if self.query_one("#inp-prof-name", Input).value == name:
+                self._edit_profile({})
+            self._set_feedback(f"已删除密钥配置「{name}」。")
         except Exception as exc:
-            self._set_feedback(f"删除 Profile 失败（至少需保留 1 个）: {exc}")
+            self._set_feedback(f"删除密钥配置失败（至少需保留 1 个）: {exc}", "failure")
 
     async def _run_summarizer_test(self) -> None:
-        self._set_feedback("正在实时测试摘要器...")
+        if not self._last_status:
+            self._set_feedback("请先启动本地代理，再测试摘要器。", "failure")
+            return
+        self._set_feedback("正在测试摘要器…")
         try:
             r = await self._client.post(f"{self.proxy_url}/_proxy/test", json={})
             r.raise_for_status()
             res = r.json()
             self._set_feedback(
-                f"测试完成 ({res.get('latency_ms')} ms | {res.get('summarizer_model')} | {res.get('summary_style')}):\n"
+                f"测试完成  ·  {res.get('latency_ms')} ms  ·  {res.get('summarizer_model')}  ·  "
+                f"{views.STYLES.get(res.get('summary_style'), '默认')}\n"
                 f"▶ {res.get('output') or '(空输出)'}"
             )
         except Exception as exc:
-            self._set_feedback(f"测试摘要器失败: {exc}")
+            self._set_feedback(f"测试摘要器失败: {exc}", "failure")
 
 
 def main() -> None:

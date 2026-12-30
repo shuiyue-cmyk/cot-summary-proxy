@@ -1,2 +1,10 @@
 @echo off
-powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 18765 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force; Write-Host ('Stopped PID ' + $_.OwningProcess) }"
+setlocal
+cd /d "%~dp0"
+if not exist "cot-proxy.exe" goto build
+if exist "cot-proxy-tui.exe" goto run
+:build
+call build_native.cmd
+if errorlevel 1 exit /b 1
+:run
+"%~dp0cot-proxy-tui.exe" --stop-proxy
